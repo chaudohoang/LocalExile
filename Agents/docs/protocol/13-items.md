@@ -1556,7 +1556,7 @@ u8 n × (u8 slot, record `0x1424fb090`), then u8 m × u16. The slot is Inventori
 BodyArmour1 2, Helm1 4, Gloves1 5, Boots1 6, Ring1 8, Ring2 9, Belt1 10, Amulet1 11). The record: u8 type (**0 = empty**,
 nothing more; else the item's ItemClasses row + 1, the weapon type skills check, 11-skills.md §10a), two (u16 ItemVisualIdentity HASH16, u32 TieredMicrotransactions key, u8) references (`0x1424fab70`,
 `0x1424fae00`), u8 ItemStances row (`0x1424fb6c0`; the row's ItemStance, else its class's: Wand = 2), u16
-ItemVisualIdentity HASH16 (`0x1424fb2e0`), u8. The Gateway sends every visible slot, empty ones with tag 0: a slot left
+ItemVisualIdentity HASH16 (`0x1424fb2e0`; the item's own, not its base type's: a unique has its own model), u8. The Gateway sends every visible slot, empty ones with tag 0: a slot left
 out keeps what the model showed before (the unequipped wand stayed in the hand).
 The player object's own list does not set how a two-handed weapon is held: after every area load it was held one-handed
 (live 2026-10-22). The Gateway sends the same list again as a 0x2bc update right after the player and the skill bar, as
@@ -1919,12 +1919,18 @@ created during its effect keeps its increased damage taken for enemies on it, wi
 per target at the hit (`Game.GroundCritical`, computed with Rational Doctrine's profane increase); Cinderswallow Urn's
 ignites during the effect retain damage taken individually until they end, and a corpse the player consumes while still
 ignited recharges it (paid by the flask-charge loop); Rumi's block adds before increased block; Stormblood lets a critical strike's every damage
-type count for shock, chill, freeze, sap and brittle (the Replica Rumi's Petrified is not modelled); the
+type count for shock, chill, freeze, sap and brittle; Replica Rumi's Petrified sets action speed to 0 during the
+effect (an action-speed floor lifts it) with the flask_petrification buff; Starlight Chalice inflicts Fire, Cold and
+Lightning Exposure on nearby enemies on use; the
 ailment, stun and curse ones (avoid, reduced effect or duration on you, immunities, "chance to Freeze, Shock and
 Ignite", stun recovery) reach the character panel only; life and energy shield leech are not applied (leech is not
 modelled).
-Oriath's End scales through the secondary-damage path, but its explosions still use the shared fixed radius and art
-and do not apply ailments.
+Oriath's End scales through the secondary-damage path; its explosions use the shared kill-explosion radius and art
+and apply no elemental ailments, as in the official client (checked live).
+A unique flask also shows its own BuffDefinitions rows beside the base flask's buff (`Game.UniqueFlaskBuffRows`): the
+visible row named after the unique (Words wordlist 6, "The " dropped for Overflowing Chalice), and for Vessel of Vinktar's
+per-mod rows, Lavianga's Cup (Lavianga's Spirit), Zealot's Oath, Eldritch Battery and Rumi's Concoction on Replica Rumi's
+Concoction, the row of its local stat. No client table links them; no capture shows what retail sends.
 Cinderswallow's damage-taken qualifier through ignite proliferation remains unverified.
 
 With `flasks_apply_to_your_linked_targets` (Paladin's Field Medicine), a non-unique utility flask also puts its buff

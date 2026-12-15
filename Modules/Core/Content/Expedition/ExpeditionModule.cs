@@ -122,6 +122,8 @@ public sealed class ExpeditionModule : IModule
         LoadData();
         var encounter = new ExpeditionEncounter();
         module.Lifetime.Own(encounter);
+        module.Lifetime.Own(MonsterModEffects.HandOverMore([Stat.MapRunicMonsterLifePlusPctFinal],
+            [Stat.MapRunicMonsterDamagePlusPctFinal]));
         module.Lifetime.Own(RegisterDeliriumPauseSource(encounter.IsActivePause));
         // Keep death-only Expedition zombie skills (CGEExpeditionZombie 5722, GSExpeditionZombieOnDeath 12055) out of
         // live monster/summon attack kits; their rigs lack SpellAreaOfEffect and death triggers handle them.
@@ -153,6 +155,8 @@ public sealed class ExpeditionModule : IModule
             await encounter.OnPlayerEntered(module.Log, player);
         });
         GameEvents.AreaTick.Add(id, encounter.TickFor);
+        GameEvents.MapRewardRequirement.Add(id, (player, stat) =>
+            stat == Stat.MapReliquaryMustCompleteExpedition && encounter.MeetsMapRewardRequirement(player));
         GameEvents.Kill.Add(id, encounter.OnKill);
         GameEvents.Drops.Add(id, encounter.Drops);
         GameEvents.GroundItemPreparing.Add(id, ExpeditionLogbooks.Prepare);
@@ -191,7 +195,8 @@ public sealed class ExpeditionModule : IModule
         // Expedition Locker (row 69), Map slot (row 41), & Rog Deal slot (row 42) inventory rules, quick-moves, and stash affinity.
         GameEvents.InventoryRefusal.Add(id, ExpeditionLocker.Refusal);
         GameEvents.InventoryPick.Add(id, (player, pick) => Task.FromResult(ExpeditionLocker.RefusedPick(module, player, pick)));
-        GameEvents.InventoryPlace.Add(id, (player, place) => Task.FromResult(ExpeditionLocker.RefusedPlace(module, player, place)));
+        GameEvents.InventoryPlace.Add(id, (player, place) => ExpeditionLocker.HandlePlaceAsync(module, player, place));
+        GameEvents.InventoryItemAction.Add(id, (player, action) => ExpeditionLocker.HandleItemActionAsync(module, player, action));
         GameEvents.RowHoldsItems.Add(id, (player, row) =>
             row == ExpeditionLocker.DealRow
             || (row == ExpeditionLocker.LockerRow && player.ModuleWindow != ExpeditionLocker.LockerWindow)

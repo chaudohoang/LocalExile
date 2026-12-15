@@ -127,6 +127,11 @@ public static partial class Game
                 AddTo(stats, Stat.AreaDamagePlusPct, twoHandArea);
             if (MapModsOf(player) is { } map)
             {
+                if (MapSkillCostPerUse(player) is int costPerUse and not 0)
+                    AddTo(stats, Stat.BaseCostPlusPct, (long)ActorScale.Saturate(player.RecentEvents.Amount(StatConditions.UsedSkill, now)) * costPerUse);
+                if (map.Get(Stat.MapPlayersDamagePlusPctFinalPerEquippedItem) is int damagePerItem and not 0)
+                    AddTo(stats, Stat.DamagePlusPctFinalPerEquippedItemFromSupporterMap,
+                        (long)damagePerItem * ItemsOf(player).EquipmentSnapshot().Count);
                 AddTo(stats, Stat.MapPlayersNoRegenerationIncludingEs, map.Get(Stat.MapPlayersNoRegenerationIncludingEs));
                 AddTo(stats, Stat.CannotInflictExposure, map.Get(Stat.MapPlayerCannotExpose));
                 AddTo(stats, Stat.MapPlayerCannotRechargeEnergyShield, map.Get(Stat.MapPlayerCannotRechargeEnergyShield));
@@ -700,6 +705,20 @@ public static partial class Game
         {
             int Get(uint name) => GetIn(stats, name);
             double statsAt = AreaTime(player);
+            // Altar choices contribute their coefficient after charge sources have already been expanded.
+            if (Get(Stat.LifeManaEsRecoveryRatePlusPctPerEnduranceCharge) is int recoveryPerCharge and not 0)
+            {
+                int count = ChargeScaling.CountsAsMaximum(ChargeType.Endurance, Get)
+                    ? ChargeMaxima.Of(ChargeType.Endurance, Get)
+                    : Charges.Converted(ChargeType.Endurance, Get) ? 0 : Get(Stat.ActualCurrentEnduranceCharges);
+                if (count > 0)
+                {
+                    long recoveryAdjustment = (long)recoveryPerCharge * count;
+                    AddTo(stats, Stat.LifeRecoveryRatePlusPct, recoveryAdjustment);
+                    AddTo(stats, Stat.ManaRecoveryRatePlusPct, recoveryAdjustment);
+                    AddTo(stats, Stat.EnergyShieldRecoveryRatePlusPct, recoveryAdjustment);
+                }
+            }
             if (Get(Stat.ManaRegenerationRatePlusPctPer1PctSpellBlockChance) is int regenPerBlock and not 0)
                 AddTo(stats, Stat.ManaRegenerationRatePlusPct, (long)regenPerBlock * player.Pools.SpellBlockChance);
             int lifeRegenWhileIgnited = Get(Stat.LifeRegenerationPerMinuteWhileIgnited);
@@ -709,6 +728,15 @@ public static partial class Game
                     AddTo(stats, Stat.BaseLifeRegenerationRatePerMinute, lifeRegenWhileIgnited);
                 if (player.ElementalAilments.NextChangeAt(statsAt) is double change)
                     StatsChangeIn(change - statsAt);
+            }
+            if (Get(Stat.LifeRecoveryRatePlusPctPerWitherOnSelf) is int perWither and not 0)
+            {
+                var (stacks, next) = PlayerWitherAt(player, statsAt);
+                if (stacks > 0)
+                {
+                    AddTo(stats, Stat.LifeRecoveryRatePlusPct, (long)stacks * perWither);
+                    StatsChangeIn(next - statsAt);
+                }
             }
             if (Get(Stat.LifeAndEnergyShieldRecoveryRatePlusPct) is int sharedRecovery and not 0)
             {
@@ -742,7 +770,10 @@ public static partial class Game
             }
             // The low-life flag the damage pipeline reads (Pain Attunement's "30% more Spell Damage when on Low Life"), kept
             // here with the other live state flags so it cannot go stale with the cached stat head.
-            stats[Stat.OnLowLife] = CriticalOnLowLife(player, stats) ? 1 : 0;
+            bool onLowLife = CriticalOnLowLife(player, stats);
+            stats[Stat.OnLowLife] = onLowLife ? 1 : 0;
+            if (onLowLife && stats.GetValueOrDefault(Stat.DamageTakenPlusPctOnLowLife) is int lowLifeTaken and not 0)
+                AddTo(stats, Stat.BaseDamageTakenPlusPct, lowLifeTaken);
             if (Get(Stat.KeystoneCorruptedDefences) != 0) AddTo(stats, IncomingResourceDefences.BypassStat, 50);
             // The unmodified recovery baseline, before the temporary contribution. The resource writer integrates
             // Fortification separately across exact expiry boundaries.

@@ -41,6 +41,7 @@ public sealed class ResourceEffectsState(IModuleLifetime? rules, IModuleLifetime
         internal (uint Mana, double Remaining) ReplicaKalisa { get; init; }
         internal (uint Mana, double Remaining) FoulbornKalisa { get; init; }
         public (uint Amount, double Remaining)[] DelayedHitLifeLoss { get; init; } = [];
+        internal WornGrantedSkills.Grant[] CraftedAspects { get; init; } = [];
         internal VaalTemptationState.Snapshot? Temptation { get; init; }
         internal int TawhanukuPaidSpells { get; init; }
     }
@@ -68,6 +69,7 @@ public sealed class ResourceEffectsState(IModuleLifetime? rules, IModuleLifetime
         Kalisa = Kalisa.Capture(at),
         ReplicaKalisa = ReplicaKalisa.Capture(at),
         FoulbornKalisa = FoulbornKalisa.Capture(at),
+        CraftedAspects = player is null ? [] : Game.CaptureCraftedAspects(player),
         Temptation = Temptation?.Capture(at),
         TawhanukuPaidSpells = TawhanukuPaidSpells,
     };
@@ -104,6 +106,7 @@ public sealed class ResourceEffectsState(IModuleLifetime? rules, IModuleLifetime
         if (TransferCheckpoint is { } snapshot)
         {
             TawhanukuPaidSpells = snapshot.TawhanukuPaidSpells;
+            if (player is not null) Game.RestoreCraftedAspects(player, snapshot.CraftedAspects);
             RestoreDelayedHitLifeLoss(snapshot, at);
             RestoreKalisa(snapshot, at);
         }
@@ -122,6 +125,7 @@ public sealed class ResourceEffectsState(IModuleLifetime? rules, IModuleLifetime
         if (player is not null && value.ChargeDegeneration is { } degeneration) Game.RestoreChargeDegeneration(player, degeneration, at);
         if (player is not null) Game.RestoreRecentHitLifeLoss(player, value.RecentHitLifeLoss, at);
         if (player is not null) Game.RestoreCatCycle(player, value.Cat);
+        if (player is not null) Game.RestoreCraftedAspects(player, value.CraftedAspects);
         RestoreDelayedHitLifeLoss(value, at);
         RestoreKalisa(value, at);
         RestoreTemptation(value.Temptation, at);
@@ -184,8 +188,12 @@ public sealed class ResourceEffectsState(IModuleLifetime? rules, IModuleLifetime
         // explicit/source/death/connection retirement keeps the existing copied-effect cleanup policy.
         if (player is not null && (Rules is not { IsActive: false } || Source is { IsActive: false }
             || player.Closed || player.RageRetired))
+        {
             foreach (var effect in player.FlaskEffects.End(e => e.CopyManaToLife))
                 if (effect.Buff != 0) retired.Add((player.Id, effect.Buff));
+            // A recovery unique flask's own icon goes with the last of its use's effects.
+            if (player.Frames.Area is not null) Game.EndRecoveryUniqueFlaskBuffs(player);
+        }
         Mana.Clear(); PlayerBlind.Clear(); Targets.Clear(); DelayedHitLifeLoss.Clear(); TransferCheckpoint = null;
     }
 }
@@ -338,10 +346,12 @@ public static partial class Game
     static void RecordUsedSkillLocked(Player player, double now, int effect = -1, bool activated = true, ushort? manualSkill = null,
         bool triggered = false, uint manaCost = 0)
     {
-        if (MapSkillActionSpeedPerUse(player) != 0)
+        bool affectsSpeed = MapSkillActionSpeedPerUse(player) != 0;
+        bool affectsCost = MapSkillCostPerUse(player) != 0;
+        if (affectsSpeed || affectsCost)
         {
             player.RecentEvents.RecordAmount(StatConditions.UsedSkill, now);
-            if (!player.Connection.LockstepClient || !player.Frames.Running)
+            if (affectsSpeed && (!player.Connection.LockstepClient || !player.Frames.Running))
             {
                 player.ApplyMovementSpeedAt(now);
                 if (player.Frames is { Running: true, Area: { } area })
@@ -478,11 +488,13 @@ public static partial class Game
         }
         AdvanceWardLocked(player, now);
         AdvancePlayerAilmentsLocked(player, from, now, stats, lifeRecoveryCover);
+        uint lifeBeforeResourceDamage = player.PlayerLife;
         if (player.PlayerLife > 0) AdvanceSiphoningDamageLocked(player, now, stats);
         if (player.PlayerLife > 0) AdvanceHerEmbraceDamageLocked(player, now, stats);
         if (player.PlayerLife > 0) AdvanceFlameTouchedDamage(player, now, stats);
         if (player.PlayerLife > 0) AdvanceUtilityFlaskChaosDamageLocked(player, now, stats);
         if (player.PlayerLife > 0) AdvanceChargeDegenerationLocked(player, now, stats);
+        RecordRechargeLifeDamage(player, (long)lifeBeforeResourceDamage - player.PlayerLife, now, stats);
         if (player.PlayerLife > 0) AdvanceRageLifeLossLocked(player, stats, now);
         if (player.PlayerLife > 0) AdvanceVaalTemptationLocked(player, from, now, stats);
         if (player.PlayerLife > 0) AdvanceRecentHitLifeLossLocked(player, now);

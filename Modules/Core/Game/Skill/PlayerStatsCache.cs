@@ -524,7 +524,8 @@ public static partial class Game
         {
             if (key == StatConditions.UsedSkill && MapSkillActionSpeedPerUse(player) != 0)
                 MarkPlayerStats(player, PlayerStatStep.TailCritical);
-            if (player.StatSourcesCache?.Key.Amounts?.WasRead(key) == true
+            if (key == StatConditions.UsedSkill && MapSkillCostPerUse(player) != 0
+                || player.StatSourcesCache?.Key.Amounts?.WasRead(key) == true
                 || key == StatConditions.ConsumedCorpse
                     && graph.Values.GetValueOrDefault(Stat.AttackAndCastSpeedPlusPctPerCorpseConsumedRecently) > 0
                 || key == ShockedUnshockedEnemy
@@ -715,7 +716,7 @@ public static partial class Game
         {
             if (sent.Bytes is { } last ? last.AsSpan().SequenceEqual(flat)
                 : ReferenceEquals(sent.Skills, skills) && sent.Detonate == detonate) return [];
-            if (DeferMomentumChannelSkills(player) && player.ClientSkillIds.SetEquals(skills.Select(s => s.Id))) return [];
+            if (player.ClientSkillIds.SetEquals(skills.Select(s => s.Id)) && DeferMomentumChannelSkills(player)) return [];
             (sent.Bytes, sent.Skills, sent.Detonate) = (flat, skills, detonate);
         }
         wholeList = true;

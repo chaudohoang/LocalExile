@@ -73,8 +73,8 @@ Part of [Status](../Status.md); what to build next in this area is in
 
 - Unique-flask mechanics (including Coruscating Elixir, Zerphi's Last Breath, Lion's Roar, Soul Catcher/Ripper,
   Vessel of Vinktar self-shock & nearby shock aura, Witchfire Brew / flask curse auras, Wine of the Prophet
-  divination buffs, degrading-speed flasks, and crit-taken / unusable-flask charge rules); Oriath explosion parity
-  and Replica Rumi's Petrified remain open.
+  divination buffs, degrading-speed flasks, Replica Rumi's Petrified, Starlight Chalice Exposure on use, unique flasks'
+  own buff icons, and crit-taken / unusable-flask charge rules); Oriath explosion parity remains open.
   Docs: [13](../docs/protocol/13-items.md) §8a.
 - Classic unique mechanics: Loreweave elemental max-resistance override, Berek's Respite / Abberath's Hooves
   on-kill ignite proliferation, Dreadarc and unique `curse_on_hit_%_*` hexes, crit life leech & crit-kill IIR,
@@ -95,7 +95,7 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Character-build imports validate native items, trees, tattoo targets and limits, preserving secondary ascendancy
   and module-owned progress. Runtime golem sessions are cleared.
   Docs: [modding](../docs/dev/modding.md).
-- On-kill explosions (Hinekora, Death's Fury's with its fiery corpse blast and sound) and Eater of Worlds attribute
+- On-kill explosions (art per damage type; the killing hit's shock and ignite count) and Eater of Worlds attribute
   damage reduction.
   Docs: [13](../docs/protocol/13-items.md), "Kill explosions and attribute damage reduction".
 - Conditional item operators and qualified source lifetimes (#504). Docs: [13](../docs/protocol/13-items.md).

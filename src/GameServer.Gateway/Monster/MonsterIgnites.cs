@@ -9,6 +9,9 @@ using GameServer.Core.World;
 /// </summary>
 public sealed class MonsterIgnites
 {
+    public sealed record ControlledBlazeProfile(ushort SkillId, int Effect,
+        int IgnitePer, int IgniteCap, int DamagePer, int DamageFloor);
+
     public readonly record struct DamageRanges(double Min, double Max, double CriticalMin, double CriticalMax)
     {
         public DamageRanges Scale(double factor) => new(Min * factor, Max * factor, CriticalMin * factor, CriticalMax * factor);
@@ -33,6 +36,7 @@ public sealed class MonsterIgnites
         bool OnlyFromCrit = false)
     {
         public int AggravateOlderThanMs { get; init; }
+        public int RuptureTimePassedPercent { get; init; } = MonsterRuptures.DefaultTimePassedPercent;
         public static readonly Settings None = new(0, 0, 0, 0, 0, 0);
 
         /// <summary>Whether a hit of <paramref name="hit"/> (rolled, before mitigation) can ignite: its fire damage, or any
@@ -58,6 +62,7 @@ public sealed class MonsterIgnites
         public bool PreventsWitherExpiry { get; init; }
         public bool CriticalNeedsIgniteChance { get; init; }
         public DamageRanges? ChilledTarget { get; init; }
+        public ControlledBlazeProfile? ControlledBlaze { get; init; }
         public KillLootSupport Loot { get; init; }
         public int DoubleDamageChance { get; init; }
         public DamageRanges Ranges => new(Min, Max, CriticalMin, CriticalMax);
@@ -477,14 +482,26 @@ public sealed class MonsterIgnites
     {
         perSecond = 0;
         if (settings.NeverFromCrit) critical = false;
-        if (settings.OnlyFromCrit && !critical) return false;
-        if (immune || settings.Seconds <= 0
-            || (!critical || settings.CriticalNeedsIgniteChance) && !RandomRolls.Chance(settings.Chance, 100, random)
-            || avoid > 0 && RandomRolls.Chance(avoid, 100, random)) return false;
+        if (!Ignites(settings, critical, avoid, immune, random)) return false;
         var (min, max) = critical ? (settings.CriticalMin, settings.CriticalMax) : (settings.Min, settings.Max);
         perSecond = min + (Math.Max(min, max) - min) * random.NextDouble();
         return Add(now, perSecond, settings.Seconds, settings.Aggravated, settings.Spread, damageTakenPct,
             settings.Stacks, settings.Loot, settings.Spread > 0 ? spreadOwner : null, malediction);
+    }
+
+    static bool Ignites(Settings settings, bool critical, int avoid, bool immune, Random random) =>
+        (critical || !settings.OnlyFromCrit) && !immune && settings.Seconds > 0
+        && (critical && !settings.CriticalNeedsIgniteChance || RandomRolls.Chance(settings.Chance, 100, random))
+        && !(avoid > 0 && RandomRolls.Chance(avoid, 100, random));
+
+    /// <summary>The hit that killed it: when it would have ignited, the monster died ignited (<see cref="DiedBurning"/>),
+    /// with nothing left to burn. <paramref name="settings"/> as <see cref="TryApply(Settings, bool, double, int, bool, Random)"/> takes them.</summary>
+    public bool KilledBy(Settings settings, bool critical, int avoid, bool immune, Random random)
+    {
+        if (settings.NeverFromCrit) critical = false;
+        if (!((critical ? Math.Max(settings.CriticalMin, settings.CriticalMax) : Math.Max(settings.Min, settings.Max)) > 0)
+            || !Ignites(settings, critical, avoid, immune, random)) return false;
+        return DiedBurning = true;
     }
 
     /// <summary>An ignite already worked out (its chance rolled, its damage and duration final). True when added.</summary>
@@ -526,7 +543,10 @@ public sealed class MonsterIgnites
     }
 
     /// <summary>Renews a strongest-only damage effect while its source still reaches this actor.</summary>
-    public void Renew(double now, double perSecond, double seconds, ulong source)
+    public void Renew(double now, double perSecond, double seconds, ulong source) =>
+        Renew(now, perSecond, seconds, source, default);
+
+    public void Renew(double now, double perSecond, double seconds, ulong source, KillLootSupport loot)
     {
         if (!(perSecond > 0) || !(seconds > 0)) return;
         double end = now + seconds / expiryRate;
@@ -534,7 +554,7 @@ public sealed class MonsterIgnites
         if (index >= 0)
         {
             var current = active[index];
-            if (current.DamagePerSecond == perSecond)
+            if (current.DamagePerSecond == perSecond && current.Loot == loot)
             {
                 active[index] = current with { Until = end };
                 return;
@@ -542,7 +562,7 @@ public sealed class MonsterIgnites
             active[index] = current with { Until = now };
         }
         if (active.Count == 0) { last = now; carry = 0; }
-        active.Add(new(now, end, perSecond, Source: source, Id: ++nextId));
+        active.Add(new(now, end, perSecond, Source: source, Id: ++nextId, Loot: loot));
     }
 
     /// <summary>The whole damage the strongest ignites deal (<see cref="Dealing"/>) from the last advance to

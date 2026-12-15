@@ -724,7 +724,7 @@ public static partial class Game
         }
         if (quoteOnly) return true;
         if (es > player.EnergyShield.Current
-            || rage > 0 && player.Rage.Read(ProjectileWorldTime(player), RageStats.Inputs(player, Read)).Current < rage)
+            || rage > 0 && player.Rage.Read(ProjectileWorldTime(player), RageStats.Inputs(player, Read)).Spendable < rage)
             return false;
         bool Has(uint name) => Read(name) != 0;
         if (Own(Stat.SpendEnergyShieldForCostsBeforeMana) != 0
@@ -802,7 +802,7 @@ public static partial class Game
         {
             rageAt = ProjectileWorldTime(player);
             rageInputs = RageStats.Inputs(player, playerStats.GetValueOrDefault);
-            if (player.Rage.Read(rageAt, rageInputs).Current < rage)
+            if (player.Rage.Read(rageAt, rageInputs).Spendable < rage)
             {
                 cost = 0;
                 return false;
@@ -1417,7 +1417,8 @@ public static partial class Game
         double trapTakenFactor, DamageTakenWindow elementalWindow, bool healsElemental, Func<uint, int> incomingStat,
         ref double trapCarry, ref double physicalTrapCarry, ref double legacyChaosCarry,
         out double elementalGroundDamage, out double chaosGroundDamage, out double stepDotDamage,
-        IReadOnlyDictionary<uint, int>? stats = null, DamageTakenWindow lethe = default)
+        IReadOnlyDictionary<uint, int>? stats = null, DamageTakenWindow lethe = default,
+        double? finalTrapTakenFactor = null)
     {
         bool healsChaos = PlayerDamageTaken.IsHealingChaosOverTime(player, now, incomingStat);
         double effectSeconds = lethe.Seconds(recoveryFrom, now);
@@ -1502,13 +1503,22 @@ public static partial class Game
         }
         if (player.Degens.Physical > 0)
         {
-            double bloodRage = BloodRageDegen(player);
-            double physicalRate = player.Degens.Physical;
+            double physicalSeconds = DegenSeconds(GuardDamageOverTime(player, DamageType.Physical), lethe, recoveryFrom, now);
+            double bloodRage = Math.Min(player.Degens.Physical, BloodRageDegen(player));
+            double otherPhysical = Math.Max(0, player.Degens.Physical - bloodRage);
+            double stepRate = otherPhysical * trapTakenFactor;
             if (bloodRage > 0)
-                physicalRate -= bloodRage * Math.Clamp(PlayerDamageReduction(player, stats).Physical,
+            {
+                stats ??= CharacterPlayerStats(player);
+                double physFactor = 1 - Math.Clamp(PlayerDamageReduction(player, stats).Physical,
                     0, DamageModel.DamageReductionCap) / 100d;
-            physicalTrapCarry += physicalRate * DegenSeconds(GuardDamageOverTime(player, DamageType.Physical), lethe, recoveryFrom, now)
-                * trapTakenFactor;
+                double finalFactor = finalTrapTakenFactor ?? (incomingStat(Stat.BaseCannotBeDamaged) > 0 ? 0
+                    : incomingStat(Stat.BaseDamageTakenPlusPct) + incomingStat(Stat.DegenEffectPlusPct) <= -100 ? 1
+                    : trapTakenFactor / (1 + (incomingStat(Stat.BaseDamageTakenPlusPct)
+                        + incomingStat(Stat.DegenEffectPlusPct)) / 100.0));
+                stepRate += bloodRage * physFactor * BloodRageTakenFactor(player, stats, now, incomingStat) * finalFactor;
+            }
+            physicalTrapCarry += stepRate * physicalSeconds;
         }
         if (physicalTrapCarry != priorPhysicalTrapCarry)
             physicalTrapCarry = priorPhysicalTrapCarry + (physicalTrapCarry - priorPhysicalTrapCarry)
@@ -1641,6 +1651,7 @@ public static partial class Game
         EveryFrameAsPlayer(player, () => PlayerUpdatesCurrent(player, updates), async player =>
         {
             AdvanceUtilityFlasks(player, updates);
+            await AdvanceMonsterFlaskDrain(player, updates.Schedule.Now(player));
             await PublishFlaskChanges(player);
             if (!PlayerUpdatesCurrent(player, updates)) return;
             if (ConsumePendingFlaskVaalSouls(player))
@@ -1806,7 +1817,8 @@ public static partial class Game
                 bool trackManaWaiver = player.BladefallTrarthus is { Ended: false, PaysLife: false };
                 var manaRestrictions = player.UtilityFlaskEffects;
                 (life, mana, ended) = AdvanceFlaskRecovery(player, last, now, trackManaWaiver, out double waivedManaSeconds,
-                    RecoveryStat, manaRestrictions.TracksManaRecoveryRestrictions ? manaRestrictions : null);
+                    RecoveryStat, manaRestrictions.TracksManaRecoveryRestrictions ? manaRestrictions : null,
+                    RecoveryStat(Stat.ChaosDamagePerMinuteWhileAffectedByFlask));
                 last = now;
                 lifeBefore = player.PlayerLife; lifeMarkedBefore = player.Frames.Area?.Life.LifeChanged(player) ?? true;
                 manaBefore = player.PlayerMana;
@@ -1821,6 +1833,7 @@ public static partial class Game
                     DissolutionOfTheFlesh.Reset(player);
                     AdvanceTincturesLocked(player, now, seconds, recoveryStats, out _, out _, ref deactivatedTinctures);
                     ClearPlayerDecay(player);
+                    ClearUtilityFlaskDamage(player, now);
                     ClearCorruptedBlood(player);
                     ClearEssenceAuraExposure(player);
                     ResetDotRounding(player);
@@ -1909,9 +1922,11 @@ public static partial class Game
                     if (itemAuras.ManaRatePct != 0) manaRecovery = ManaPerSecond(recoverySampleMoving) * seconds;
                     if (extraManaMoving != 0 && manaDependsOnMoving)
                         manaRecovery += (ManaPerSecond(true) - ManaPerSecond(false)) * extraManaMoving;
-                    double takenFactor = RecoveryStat(Stat.BaseCannotBeDamaged) > 0 ? 0
-                        : PlayerFinalOverTimeTakenFactor(player, RecoveryStat, lifeFlaskActive)
-                            * Math.Max(0, 1 + RecoveryStat(Stat.DegenEffectPlusPct) / 100.0);
+                    double finalTakenFactor = RecoveryStat(Stat.BaseCannotBeDamaged) > 0 ? 0
+                        : PlayerFinalOverTimeTakenFactor(player, RecoveryStat, lifeFlaskActive);
+                    double takenFactor = finalTakenFactor
+                        * Math.Max(0, 1 + (RecoveryStat(Stat.BaseDamageTakenPlusPct)
+                            + RecoveryStat(Stat.DegenEffectPlusPct)) / 100.0);
                     bool movingNow = player.Walk.Moving(now);
                     double lifeRecovery = lifeRate * seconds, shieldRecovery = esFromLifeRate * seconds;
                     bool lifeDependsOnMoving = RecoveryStat(Stat.LifeRegenerationPerMinuteWhileMoving) != 0
@@ -1950,12 +1965,15 @@ public static partial class Game
                     player.TakingDotLastTick = takingDotNow;
                     var lethe = takingDotNow && now < dotOnset + 1 + seconds && RecoveryStat(Stat.KeystoneLetheShade) != 0
                         ? new DamageTakenWindow(dotOnset, dotOnset + 1, .5) : default;
-                    double trapTakenFactor = takenFactor
-                        * Math.Max(0, 1 + RecoveryStat(IncomingResourceDefences.UnhingedSaneDamageFinal) / 100.0);
+                    double unhingedFinal = Math.Max(0, 1 + RecoveryStat(IncomingResourceDefences.UnhingedSaneDamageFinal) / 100.0);
+                    double finalTrapTakenFactor = finalTakenFactor * unhingedFinal;
+                    double trapTakenFactor = takenFactor * unhingedFinal;
                     var elementalWindow = burnPerSecond > 0 || player.Degens.Elemental > 0
                         ? GuardDamageOverTime(player, DamageType.Fire) : default;
-                    double burnStep = (InGracePeriod(player) ? 0 : burnPerSecond * PlayerAilmentDamageTakenFactor(player, now))
-                        * DegenSeconds(elementalWindow, lethe, recoveryFrom, now) * takenFactor;
+                    int burnTakenPct = ActorScale.Saturate((long)RecoveryStat(Stat.BaseDamageTakenPlusPct)
+                        + RecoveryStat(Stat.DegenEffectPlusPct));
+                    double burnStep = (InGracePeriod(player) ? 0 : burnPerSecond * PlayerAilmentDamageTakenFactor(player, now, burnTakenPct))
+                        * DegenSeconds(elementalWindow, lethe, recoveryFrom, now) * finalTakenFactor;
                     burnCarry += burnStep;
                     int burnWhole = (int)Math.Truncate(burnCarry); burnCarry -= burnWhole;
                     bool healsElemental = ConvertsElementalDamageToHealing(DamageType.Fire, RecoveryStat);
@@ -1963,7 +1981,7 @@ public static partial class Game
                     int lifeTrap = ApplyGroundDegenOverTime(player, recoveryFrom, now, seconds, trapTakenFactor,
                         elementalWindow, healsElemental, RecoveryStat, ref trapCarry, ref physicalTrapCarry, ref legacyChaosCarry,
                         out double elementalGroundDamage, out double chaosGroundDamage, out double stepDotDamage,
-                        recoveryStats, lethe);
+                        recoveryStats, lethe, finalTrapTakenFactor);
                     var (dissolutionActive, _, trapLoss) = ResolveRecoveryOverTimeLoss(
                         player, lifeBurn, lifeTrap, now, recoveryStats, RecoveryStat, ref lifeCap);
                     double lifeRecharge = AdvanceKeystoneRecovery(player, recoveryFrom, now, lifeBefore < lifeCap, RecoveryStat);
@@ -2408,6 +2426,7 @@ public static partial class Game
         foreach (var e in ended)
             if (FlaskBuffs && e.Buff != 0) { player.Area.Buffs.Clear(player.Id, e.BuffRow, player.Id, tag: e.Buff); Note($"player buff {e.Buff}: flask {e.Slot} effect ends ({why})"); }
             else Console.WriteLine($"[gateway] {player.Connection.Remote} flask {e.Slot} effect ends ({why})");
+        if (FlaskBuffs) EndRecoveryUniqueFlaskBuffs(player);
         // A life, mana or hybrid flask's "during effect" mods end with its recovery; plain recovery flasks can also
         // satisfy "_during_any_flask_effect" item modifiers when the last active recovery flask ends.
         if (player.Links.Count > 0 && ended.Count > 0)

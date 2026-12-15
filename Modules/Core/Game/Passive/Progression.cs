@@ -602,7 +602,7 @@ public static partial class Game
             auraEffects, recentEvents, recentExpiry, maximumPools,
             conditionFlags, recentAmounts, poisonStacks, ItemsFor(player), RingIds: EquipmentSlotIds(equipment, out var handIds),
             WorldRevision: GameData.Current.Revision, FxOverlayRevision: GameData.OverlayRevision,
-            StatConditionsRevision: StatConditions.TableRevision) { QuantityRevision = Quantities.Version, HandIds = handIds };
+            StatConditionsRevision: StatConditions.TableRevision) { QuantityRevision = Quantities.Version, HandIds = handIds, WeaponsDisabled = DancingDervishManifested(player) };
         if (player.StatSourcesCache is { } cached && cached.ItemExtraModsRevision == extraModsRev
             && cached.GrantedPassivesRevision == grantedPassivesRev && cached.RequirementAttributeRevision == reqAttrRev
             && cached.Key.Matches(sourcesKey)
@@ -793,6 +793,9 @@ public static partial class Game
         var suppressedNotables = new HashSet<ushort>();
         var suppressedAllocatedNotables = new HashSet<ushort>();
         var suppressedSmalls = new HashSet<ushort>();
+        // Every overlapping attribute transformation reads the passive before any radius jewel changed it.
+        var sourceStats = radiusJewels.Any(jewel => jewel.Conversion.Moves.Any(move => move.Attribute))
+            ? new Dictionary<ushort, IReadOnlyList<(uint Key, int Value)>>(nodeStats) : null;
         foreach (var (socket, conversion) in radiusJewels)
         {
             if (!allocated.Contains(socket)) continue;
@@ -867,7 +870,7 @@ public static partial class Game
                         }
                         continue;
                     }
-                    nodeStats[node] = RadiusJewelCatalogue.Convert(stats, conversion);
+                    nodeStats[node] = RadiusJewelCatalogue.Convert(stats, conversion, sourceStats?.GetValueOrDefault(node));
                     if (separate.Count != 0)
                         independentAdditions[node] = RadiusJewelCatalogue.Convert(separate, conversion);
                 }
@@ -981,6 +984,8 @@ public static partial class Game
                 counts[key] = counts.GetValueOrDefault(key) + value;
         }
         var passives = new Dictionary<uint, int>();
+        var classJewelStats = JewelPathEffects.PureTalentStats(tree, catalog.Mods, family, c.IntegerId, allocated, treeJewels);
+        foreach (var (key, value) in classJewelStats) passives[key] = value;
         foreach (ushort node in nodes)
         {
             if (nodeStats.TryGetValue(node, out var stats))
@@ -1046,13 +1051,6 @@ public static partial class Game
                         $"{Stats.Name(effect.Key)} {effect.Value}");
                 }
         }
-        if (StolenMods.RandomSourceStat is var stealKey)
-            foreach (var jewel in treeJewels)
-                if (tree.JewelNodeForSlot(jewel.X) is ushort source && tree.ClusterNodeForSlot(jewel.X) is null)
-                {
-                    int count = InspiredLearning.Granted(jewel.Item, catalog.Mods, tree, source, allocated);
-                    if (count > 0) passives[stealKey] = passives.GetValueOrDefault(stealKey) + count;
-                }
         // Might in All Forms: Dexterity and Intelligence from allocated passives in the jewel's radius count toward
         // the Strength damage bonus. Keep the total separate from the character's actual Strength.
         int meleeAttributes = 0;
@@ -1093,10 +1091,10 @@ public static partial class Game
             foreach (var (key, value) in forbiddenStats)
                 if (AttributeModifiers.IsInput(key))
                     passiveAttributes[key] = passiveAttributes.GetValueOrDefault(key) + value;
-        foreach (var (key, value) in scalingStats.Concat(copiedSmallStats))
+        foreach (var (key, value) in scalingStats.Concat(copiedSmallStats).Concat(classJewelStats.Select(pair => new KeyValuePair<uint, int>(pair.Key, pair.Value))))
             if (AttributeModifiers.IsInput(key))
                 passiveAttributes[key] = passiveAttributes.GetValueOrDefault(key) + value;
-        foreach (var (key, value) in MasteryCounts.Apply(passives, nodes, tree))
+        foreach (var (key, value) in MasteryCounts.Apply(passives, nodes, tree, deferRecharge: true))
             passiveAttributes[key] = passiveAttributes.GetValueOrDefault(key) + value;
         Item? omniAmulet = null;
         foreach (var (row, entry) in equipment)
@@ -1287,6 +1285,11 @@ public static partial class Game
                     (incompatible ??= []).Add(entry.Id);
             }
         }
+        var disabledWeapons = new HashSet<Item>(ReferenceEqualityComparer.Instance);
+        if (sourcesKey.WeaponsDisabled)
+            foreach (var (row, entry) in equipment)
+                if (row is PlayerInventories.Weapon1 or PlayerInventories.Offhand1)
+                    disabledWeapons.Add(entry.Item);
         var qualifying = invalidOffHand == 0 && invalidHelmet == 0 && incompatible is not { Count: > 0 }
             ? wornItems : wornItems.Where(w => w.Id != invalidOffHand && w.Id != invalidHelmet && incompatible?.Contains(w.Id) != true).ToList();
         // The mod catalog lets the resolver see the hidden modifier that waives requirements.
@@ -1299,6 +1302,7 @@ public static partial class Game
             {
                 var ids = active.Select(w => w.Id).ToHashSet();
                 var candidateItems = WithWornModifierEffects(AbyssJewels.Sources(active.Select(w => w.Item)
+                    .Where(item => !disabledWeapons.Contains(item))
                     .Concat(RingReflections(equipment, i => ids.Contains(i.Id), catalog.Mods)), catalog).ToArray(), catalog, passives);
                 var raw = RawAttributes(candidateItems, resolveForbidden);
                 int requirement = 0;
@@ -1322,12 +1326,25 @@ public static partial class Game
         if (invalidOffHand != 0) inactive.Add(invalidOffHand);
         if (invalidHelmet != 0) inactive.Add(invalidHelmet);
         if (incompatible is { Count: > 0 }) inactive.UnionWith(incompatible);
+        // Manifest still needs its qualified skill host, but its disabled weapon contributes no equipment stats.
+        if (disabledWeapons.Count != 0) active = active.Where(item => !disabledWeapons.Contains(item)).ToArray();
         var equippedActive = active;
         var anointedNodes = AnointPassives.Apply(equippedActive, catalog.Mods, tree, allocated, tattoos, passives,
             LeagueFor(player).HardMode, excluded: null, alternateFor: anointedAlternate);
+        MasteryCounts.ApplyRecharge(passives, nodes, tree);
         // Bound By Destiny counts the reflected ring's influence as well as the original's.
         if (RingReflections(equipment, i => !inactive.Contains(i.Id), catalog.Mods).FirstOrDefault() is { } reflectedRing)
             active = [.. active, reflectedRing];
+        if (treeJewels.Count > 0)
+        {
+            var jewelAllocations = anointedNodes.Count == 0 ? allocated : allocated.Concat(anointedNodes).ToHashSet();
+            foreach (var jewel in treeJewels)
+                if (tree.JewelNodeForSlot(jewel.X) is ushort source && tree.ClusterNodeForSlot(jewel.X) is null)
+                {
+                    int count = InspiredLearning.Granted(jewel.Item, catalog.Mods, tree, source, jewelAllocations);
+                    if (count > 0) passives[StolenMods.RandomSourceStat] = passives.GetValueOrDefault(StolenMods.RandomSourceStat) + count;
+                }
+        }
         var influencedEquipment = active;
         active = AbyssJewels.Sources(active, catalog).ToArray();
         // The Bow Mastery's increased effect on the equipped quiver's own modifiers: scale the quiver in the copy
@@ -1523,6 +1540,7 @@ public static partial class Game
         EmptySocketPools.Apply(equippedActive, sources);
         EmptySocketPools.ApplyItemSocketScaling(equippedActive, catalog.Mods, sources);
         EmptySocketPools.ApplySocketedRedGemRecoup(equippedActive, catalog, sources);
+        EmptySocketPools.ApplySocketedImmortalAmbition(equippedActive, catalog, sources);
         ApplySocketedGhastlyEyeBonuses(active, catalog, sources);
         int corruptedThreshold = sources.GetValueOrDefault(Stat.HalfPhysicalBypassesEsHalfChaosDamagesEsWhenXCorruptedItemsEquipped);
         bool shepherd = sources.GetValueOrDefault(Stat.KeystoneShepherdOfSoulsIfAtLeast4CorruptedItemsEquipped) != 0;
@@ -1956,9 +1974,10 @@ public static partial class Game
         int WorldRevision = 0, long FxOverlayRevision = 0, long StatConditionsRevision = 0)
     {
         internal int QuantityRevision { get; init; }
+        internal bool WeaponsDisabled { get; init; }
         internal (uint Main, uint Off) HandIds { get; init; }
         public bool Matches(StatSourcesKey o) =>
-            QuantityRevision == o.QuantityRevision &&
+            WeaponsDisabled == o.WeaponsDisabled && QuantityRevision == o.QuantityRevision &&
             ClassRow == o.ClassRow && God == o.God && Level == o.Level && TattooRevision == o.TattooRevision
             && WorldRevision == o.WorldRevision && FxOverlayRevision == o.FxOverlayRevision
             && StatConditionsRevision == o.StatConditionsRevision
@@ -2529,9 +2548,15 @@ public static partial class Game
         // darts: +19% became −52%).
         // Every such stat multiplies (a tether's tethered_movement_speed_+%_final, Bear Trap's
         // bear_trap_movement_speed_+%_final, Toxic Rain's vines'); no_movement_speed (Bear Trap's beartrap_debuff) stops it.
+        void ApplyFinalMovement(int percent)
+        {
+            if (percent != 0)
+                bonus = bonus with { MovementVelocityPct = ActorScale.Saturate(
+                    (long)Math.Round((100.0 + bonus.MovementVelocityPct) * Math.Max(0L, 100L + percent) / 100) - 100) };
+        }
         foreach (uint finalKey in BuffRows.FinalMovementKeys)
-            if (sources.GetValueOrDefault(finalKey) is int slowFinal and not 0)
-                bonus = bonus with { MovementVelocityPct = (int)Math.Round((100.0 + bonus.MovementVelocityPct) * Math.Max(0, 100 + slowFinal) / 100) - 100 };
+            ApplyFinalMovement(sources.GetValueOrDefault(finalKey));
+        ApplyFinalMovement(sources.GetValueOrDefault(Stat.MovementVelocityPlusPctFinalFromSupporterMapMod));
         int fixedMovement = EquipmentInput(Stat.MovementSpeedIsPctOfBase);
         if (fixedMovement > 0)
             bonus = bonus with { MovementVelocityPct = fixedMovement - 100 };
@@ -3213,8 +3238,11 @@ public static partial class Game
         NormalizePassiveJewels(player);
     }
 
+    public static void ValidateOrdinaryPassives(Player player, IEnumerable<ushort> nodes, AscendancyProgress ascendancy) =>
+        ValidateOrdinaryPassives(player, nodes, ascendancy, bypass: null);
+
     public static void ValidateOrdinaryPassives(Player player, IEnumerable<ushort> nodes, AscendancyProgress ascendancy,
-        IReadOnlyDictionary<ushort, HashSet<ushort>>? bypass = null)
+        IReadOnlyDictionary<ushort, HashSet<ushort>>? bypass)
     {
         var candidate = nodes as IReadOnlyCollection<ushort> ?? nodes.ToArray();
         bypass ??= AllocationBypassNodes(player, candidate);
@@ -3228,20 +3256,56 @@ public static partial class Game
     // is still allocated; skipItemId simulates taking that jewel out before the item move validates the remaining
     // tree.
     public static Dictionary<ushort, HashSet<ushort>> AllocationBypassNodes(Player player, IEnumerable<ushort> candidate,
-        uint? skipItemId = null)
+        uint? skipItemId = null) =>
+        AllocationBypassNodes(player, candidate, skipItemId, newlyAllocated: null);
+
+    public static Dictionary<ushort, HashSet<ushort>> AllocationBypassNodes(Player player, IEnumerable<ushort> candidate,
+        uint? skipItemId, IReadOnlySet<ushort>? newlyAllocated)
     {
         var allocated = candidate.ToHashSet();
         return AllocationBypassNodes(allocated, ItemsOf(player).Items(PlayerInventories.PassiveJewels)
-            .Where(item => item.Id != skipItemId).Select(item => (item.X, item.Item)), ItemsFor(player).Mods, PassivesFor(player));
+            .Where(item => item.Id != skipItemId).Select(item => (item.X, item.Item)), ItemsFor(player).Mods, PassivesFor(player),
+            newlyAllocated);
     }
 
     public static Dictionary<ushort, HashSet<ushort>> AllocationBypassNodes(IReadOnlySet<ushort> allocated,
-        IEnumerable<(byte X, Item Item)> jewels, ModCatalog mods, PassiveTree tree)
+        IEnumerable<(byte X, Item Item)> jewels, ModCatalog mods, PassiveTree tree) =>
+        AllocationBypassNodes(allocated, jewels, mods, tree, newlyAllocated: null);
+
+    public static Dictionary<ushort, HashSet<ushort>> AllocationBypassNodes(IReadOnlySet<ushort> allocated,
+        IEnumerable<(byte X, Item Item)> jewels, ModCatalog mods, PassiveTree tree,
+        IReadOnlySet<ushort>? newlyAllocated)
     {
         var result = new Dictionary<ushort, HashSet<ushort>>();
         // No socket is allocated, so no jewel counts. A character with no save gets here from the read-only admission
         // preflight, and its first item load would build and save its start kit.
         if (allocated.Count == 0) return result;
+        HashSet<ushort>? conquered = null;
+        // New allocations must use the current source. Keep existing detached allocations readable in older saves.
+        if (newlyAllocated is { Count: > 0 })
+        {
+            var list = jewels as IReadOnlyCollection<(byte X, Item Item)> ?? jewels.ToArray();
+            jewels = list;
+            var specs = new List<(ushort Socket, TimelessSpec Spec)>();
+            foreach (var item in list.OrderBy(item => item.X))
+            {
+                if (tree.ClusterNodeForSlot(item.X) is not null) continue;
+                if (tree.JewelNodeForSlot(item.X) is not ushort socket || !allocated.Contains(socket)) continue;
+                if (TimelessJewelCatalog.Read(item.Item, mods) is { } spec) specs.Add((socket, spec));
+            }
+            if (specs.Count > 0)
+                foreach (ushort node in newlyAllocated)
+                {
+                    if (tree.Find(node) is not { } passive || !TimelessJewelEngine.CanConquer(passive)) continue;
+                    foreach (var (socket, spec) in specs)
+                        if (spec.Radius > 0 && tree.DistanceSquared(socket, node) is double distanceSquared
+                            && distanceSquared <= spec.Radius * spec.Radius)
+                        {
+                            (conquered ??= []).Add(node);
+                            break;
+                        }
+                }
+        }
         foreach (var item in jewels)
         {
             if (tree.ClusterNodeForSlot(item.X) is not null) continue;
@@ -3265,8 +3329,8 @@ public static partial class Game
                 ? tree.NodesInRing(socket, inner, outer)
                 : tree.NodesInRadius(socket, conversion.Radius);
             foreach (ushort node in nodes)
-                if (tree.Find(node) is { IsAscendancy: false, IsStart: false, IsMastery: false,
-                    IsProxy: false, IsExpansion: false } passive
+                if (conquered?.Contains(node) != true && tree.Find(node) is { IsAscendancy: false, IsStart: false,
+                    IsMastery: false, IsProxy: false, IsExpansion: false } passive
                     && RadiusJewelCatalogue.BypassIncludes(conversion, passive))
                 {
                     if (!result.TryGetValue(node, out var providers)) result[node] = providers = [];
@@ -3951,7 +4015,12 @@ public static partial class Game
             }
             if (error is null)
             {
-                try { ValidateOrdinaryPassives(player, next, ascendancy); }
+                try
+                {
+                    var newlyAllocated = allocate ? next.Except(player.Character.Passives).ToHashSet() : null;
+                    var bypass = AllocationBypassNodes(player, next, skipItemId: null, newlyAllocated: newlyAllocated);
+                    ValidateOrdinaryPassives(player, next, ascendancy, bypass);
+                }
                 catch (AscendancyRuleException e) { error = e.Message; }
             }
             // The second ascendancy layer shares the same earned points; its nodes count against them.
