@@ -22,6 +22,7 @@ public static partial class Game
     public static bool TriggerPayloadAvailable(Player player, SupportedGem gem)
     {
         if (SkillsFor(player).IsRetaliation(gem.Effect)) return false;
+        if (IsPactSkill(player, gem.Effect)) return true;
         string? payload = SkillsFor(player).EffectId(gem.Effect);
         if (FocusTriggerSupport(gem) is not null && (CooldownTriggerSelfBuff(payload) || IsRighteousFireEffect(payload)))
             return true;
@@ -56,6 +57,12 @@ public static partial class Game
         var skill = GemSkillEffects(player).FirstOrDefault(g => g.Id == id);
         if (skill.Name is null || !TriggerPayloadAvailable(player, gem)) return null;
         string? selfBuff = SkillsFor(player).EffectId(gem.Effect);
+        // Pacts are Triggerable: a triggered one empowers and burdens as a cast one does, without its cast time.
+        if (IsPactSkill(player, gem.Effect))
+            return allowDead ? null : () =>
+            {
+                if (current()) StartPact(session, id, gem, aim);
+            };
         // Travel cannot land for a dead caster. Reject before wrapping a triggerbot or paying for the release.
         if (allowDead && selfBuff == "FrostblinkAltX") return null;
         bool focus = FocusTriggerSupport(gem) is not null;
